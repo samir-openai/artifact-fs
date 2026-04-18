@@ -190,9 +190,12 @@ func TestCloneBloblessLeavesHeadBlobsMissingByDefault(t *testing.T) {
 	if localObjectExists(cfg.GitDir, headOID) {
 		t.Fatalf("expected default blobless clone to leave HEAD blob %s missing locally", headOID)
 	}
+	if got := strings.TrimSpace(runOutput(t, "git", "--git-dir", cfg.GitDir, "config", "--get", "remote.origin.partialclonefilter")); got != "blob:none" {
+		t.Fatalf("partialclonefilter = %q, want blob:none", got)
+	}
 }
 
-func TestCloneBloblessDepthAndHeadBlobs(t *testing.T) {
+func TestCloneBloblessHeadBlobsUsesUnfilteredShallowClone(t *testing.T) {
 	t.Parallel()
 	tmp := t.TempDir()
 	src, headOID, oldOID := makePartialCloneSource(t, tmp)
@@ -221,6 +224,38 @@ func TestCloneBloblessDepthAndHeadBlobs(t *testing.T) {
 	if localObjectExists(cfg.GitDir, oldOID) {
 		t.Fatalf("expected non-HEAD blob %s to stay missing locally", oldOID)
 	}
+	assertNoPartialCloneFilter(t, cfg.GitDir)
+}
+
+func TestCloneBloblessHeadBlobsDefaultsToDepthOne(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	src, headOID, oldOID := makePartialCloneSource(t, tmp)
+
+	cfg := model.RepoConfig{
+		ID:        "x",
+		Name:      "x",
+		RemoteURL: "file://" + src,
+		Branch:    "main",
+		GitBlobs:  model.GitBlobsHead,
+		GitDir:    filepath.Join(tmp, "state", "git-head-default-depth"),
+	}
+	store := New(nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := store.CloneBlobless(ctx, cfg); err != nil {
+		t.Fatalf("CloneBlobless: %v", err)
+	}
+	if got := strings.TrimSpace(runOutput(t, "git", "--git-dir", cfg.GitDir, "rev-list", "--count", "HEAD")); got != "1" {
+		t.Fatalf("rev-list count = %s, want 1", got)
+	}
+	if !localObjectExists(cfg.GitDir, headOID) {
+		t.Fatalf("expected HEAD blob %s to be present locally", headOID)
+	}
+	if localObjectExists(cfg.GitDir, oldOID) {
+		t.Fatalf("expected non-HEAD blob %s to stay missing locally", oldOID)
+	}
+	assertNoPartialCloneFilter(t, cfg.GitDir)
 }
 
 func TestCredentialEnvEscapesSingleQuotes(t *testing.T) {
@@ -334,4 +369,13 @@ func localObjectExists(gitDir string, oid string) bool {
 	cmd := exec.Command("git", "cat-file", "-e", oid)
 	cmd.Env = append(os.Environ(), "GIT_DIR="+gitDir, "GIT_NO_LAZY_FETCH=1")
 	return cmd.Run() == nil
+}
+
+func assertNoPartialCloneFilter(t *testing.T, gitDir string) {
+	t.Helper()
+	cmd := exec.Command("git", "--git-dir", gitDir, "config", "--get", "remote.origin.partialclonefilter")
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("unexpected partial clone filter %q", strings.TrimSpace(string(out)))
+	}
 }

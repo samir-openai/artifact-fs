@@ -61,7 +61,7 @@ func Run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 				ucli.StringFlag{Name: "name", Usage: "repo name (required)"},
 				ucli.StringFlag{Name: "remote", Usage: "remote URL (required)"},
 				ucli.StringFlag{Name: "branch", Value: "main", Usage: "branch to track"},
-				ucli.IntFlag{Name: "depth", Usage: "shallow clone depth; 0 means full history"},
+				ucli.IntFlag{Name: "depth", Usage: "shallow clone depth; 0 means mode default"},
 				ucli.StringFlag{Name: "git-blobs", Value: string(model.GitBlobsNone), Usage: "git blob fetch mode: none or head"},
 				ucli.StringFlag{Name: "refresh", Value: "30s", Usage: "refresh interval"},
 				ucli.StringFlag{Name: "mount-root", Usage: "override mount root"},

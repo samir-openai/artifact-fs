@@ -81,8 +81,9 @@ branch's HEAD, use:
   --mount-root /tmp
 ```
 
-`--git-blobs none` is the default and keeps the clone blobless. `--depth 0` is
-the default and keeps full branch history.
+`--git-blobs none` is the default and keeps the clone blobless. `--git-blobs
+head` uses a normal no-checkout clone so HEAD Git blobs arrive in the initial
+pack; when no depth is supplied for this mode, ArtifactFS uses `--depth 1`.
 
 ## Monitoring hydration and repo status
 
@@ -145,7 +146,7 @@ On hosts with AppArmor enabled (Ubuntu default), add `--security-opt apparmor:un
 
 ## Architecture
 
-ArtifactFS has two distinct phases: a one-shot **setup** (`add-repo`) that performs a fast blobless clone of a repo, and a long-running **daemon** that mounts it via FUSE and serves file operations.
+ArtifactFS has two distinct phases: a one-shot **setup** (`add-repo`) that prepares a gitdir for a repo, and a long-running **daemon** that mounts it via FUSE and serves file operations.
 
 ```
                          ┌─────────────────────────────────────────────────┐
@@ -190,7 +191,7 @@ ArtifactFS has two distinct phases: a one-shot **setup** (`add-repo`) that perfo
 
 ### Data flow
 
-1. **Clone** -- `add-repo` runs `git clone --filter=blob:none` (blobless). Only commits, trees, and refs are fetched. No file content is downloaded unless `--git-blobs head` is set, in which case ArtifactFS streams the HEAD blobs into the local git object database after clone. `--depth N` can make this clone shallow.
+1. **Clone** -- By default, `add-repo` runs `git clone --filter=blob:none` (blobless), so only commits, trees, and refs are fetched. With `--git-blobs head`, ArtifactFS instead runs an unfiltered no-checkout clone, which lets the remote send the selected branch's HEAD Git blobs in the initial pack while still avoiding LFS media downloads. `--depth N` can make either clone mode shallow.
 
 2. **Index** -- `git ls-tree -r -t -z HEAD` enumerates every path in the tree. Sizes are resolved locally via `git cat-file --batch-check` with `GIT_NO_LAZY_FETCH=1` to avoid network round-trips. The result is bulk-inserted into a SQLite `base_nodes` table as a new generation.
 

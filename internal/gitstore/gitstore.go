@@ -57,14 +57,9 @@ func (s *Store) SetBatchPoolSize(n int) {
 }
 
 func (s *Store) CloneBlobless(ctx context.Context, cfg model.RepoConfig) error {
-	if cfg.CloneDepth < 0 {
-		return fmt.Errorf("clone depth must be non-negative")
-	}
-	gitBlobs, err := model.ParseGitBlobMode(string(cfg.GitBlobs))
-	if err != nil {
+	if err := model.NormalizeCloneOptions(&cfg); err != nil {
 		return err
 	}
-	cfg.GitBlobs = gitBlobs
 	if _, err := os.Stat(cfg.GitDir); err == nil {
 		return nil
 	}
@@ -83,149 +78,31 @@ func (s *Store) CloneBlobless(ctx context.Context, cfg model.RepoConfig) error {
 	// so they don't appear in ps output.
 	safeURL, credHelper := credentialEnv(cfg.RemoteURL)
 
-	args := []string{"clone", "--filter=blob:none", "--no-checkout", "--single-branch"}
+	args := cloneArgs(cfg, safeURL, target)
+	if _, err := runGitWithEnv(ctx, "", credHelper, args...); err != nil {
+		return err
+	}
+	gitDir := filepath.Join(target, ".git")
+	// Populate the index so git status works inside the mount.
+	if _, err := runGit(ctx, gitDir, "read-tree", "HEAD"); err != nil {
+		return err
+	}
+	if err := os.Rename(gitDir, cfg.GitDir); err != nil {
+		return err
+	}
+	return nil
+}
+
+func cloneArgs(cfg model.RepoConfig, safeURL string, target string) []string {
+	args := []string{"clone", "--no-checkout", "--single-branch"}
+	if cfg.GitBlobs == model.GitBlobsNone {
+		args = append(args, "--filter=blob:none")
+	}
 	if cfg.CloneDepth > 0 {
 		args = append(args, "--depth", strconv.Itoa(cfg.CloneDepth))
 	}
 	args = append(args, "--branch", cfg.Branch, safeURL, target)
-	if _, err := runGitWithEnv(ctx, "", credHelper, args...); err != nil {
-		return err
-	}
-	tmpCfg := cfg
-	tmpCfg.GitDir = filepath.Join(target, ".git")
-	// Populate the index so git status works inside the mount.
-	if _, err := runGit(ctx, tmpCfg.GitDir, "read-tree", "HEAD"); err != nil {
-		return err
-	}
-	if cfg.GitBlobs == model.GitBlobsHead {
-		if err := s.fetchHeadBlobs(ctx, tmpCfg, credHelper); err != nil {
-			return err
-		}
-	}
-	if err := os.Rename(tmpCfg.GitDir, cfg.GitDir); err != nil {
-		return err
-	}
-	return nil
-}
-
-func (s *Store) fetchHeadBlobs(ctx context.Context, repo model.RepoConfig, extraEnv []string) error {
-	oids, err := headBlobOIDs(ctx, repo.GitDir)
-	if err != nil {
-		return err
-	}
-	if len(oids) == 0 {
-		return nil
-	}
-	return fetchBlobsToGitObjectDB(ctx, repo.GitDir, oids, extraEnv)
-}
-
-func headBlobOIDs(ctx context.Context, gitDir string) ([]string, error) {
-	out, err := runGit(ctx, gitDir, "ls-tree", "-r", "-z", "HEAD")
-	if err != nil {
-		return nil, err
-	}
-	records := strings.Split(out, "\x00")
-	oids := make([]string, 0, len(records))
-	seen := map[string]bool{}
-	for _, line := range records {
-		if line == "" {
-			continue
-		}
-		parts := strings.SplitN(line, "\t", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		meta := strings.Fields(parts[0])
-		if len(meta) < 3 || meta[1] != "blob" {
-			continue
-		}
-		oid := meta[2]
-		if oid == "" || seen[oid] {
-			continue
-		}
-		seen[oid] = true
-		oids = append(oids, oid)
-	}
-	return oids, nil
-}
-
-func fetchBlobsToGitObjectDB(ctx context.Context, gitDir string, oids []string, extraEnv []string) error {
-	cmd := exec.CommandContext(ctx, "git", "cat-file", "--batch")
-	cmd.Env = append(os.Environ(), append([]string{"GIT_DIR=" + gitDir}, extraEnv...)...)
-	errBuf := &bytes.Buffer{}
-	cmd.Stderr = errBuf
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return err
-	}
-	stdoutPipe, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	stdout := bufio.NewReaderSize(stdoutPipe, 256*1024)
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	started := true
-	defer func() {
-		if started && cmd.ProcessState == nil {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-		}
-	}()
-
-	for _, oid := range oids {
-		if _, err := fmt.Fprintf(stdin, "%s\n", oid); err != nil {
-			_ = stdin.Close()
-			return fmt.Errorf("prefetch blob request: %w", err)
-		}
-		if err := discardBatchObject(stdout, oid); err != nil {
-			_ = stdin.Close()
-			return err
-		}
-	}
-	if err := stdin.Close(); err != nil {
-		return err
-	}
-	if err := cmd.Wait(); err != nil {
-		started = false
-		msg := auth.RedactString(strings.TrimSpace(errBuf.String()))
-		if msg == "" {
-			msg = auth.RedactString(err.Error())
-		}
-		return errors.New(msg)
-	}
-	started = false
-	return nil
-}
-
-func discardBatchObject(stdout *bufio.Reader, oid string) error {
-	header, err := stdout.ReadString('\n')
-	if err != nil {
-		return fmt.Errorf("prefetch blob %s header: %w", oid, err)
-	}
-	header = strings.TrimRight(header, "\n")
-	fields := strings.Fields(header)
-	if len(fields) < 2 {
-		return fmt.Errorf("unexpected batch header: %q", header)
-	}
-	if fields[1] == "missing" {
-		return fmt.Errorf("object %s missing", oid)
-	}
-	if len(fields) < 3 {
-		return fmt.Errorf("unexpected batch header: %q", header)
-	}
-	size, err := strconv.ParseInt(fields[2], 10, 64)
-	if err != nil {
-		return fmt.Errorf("parse size %q: %w", fields[2], err)
-	}
-	if _, err := io.CopyN(io.Discard, stdout, size); err != nil {
-		return fmt.Errorf("prefetch blob %s content: %w", oid, err)
-	}
-	if _, err := stdout.ReadByte(); err != nil {
-		return fmt.Errorf("prefetch blob %s trailing LF: %w", oid, err)
-	}
-	return nil
+	return args
 }
 
 func (s *Store) Fetch(ctx context.Context, repo model.RepoConfig) error {

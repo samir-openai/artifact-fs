@@ -47,6 +47,21 @@ func ParseGitBlobMode(v string) (GitBlobMode, error) {
 	}
 }
 
+func NormalizeCloneOptions(cfg *RepoConfig) error {
+	if cfg.CloneDepth < 0 {
+		return fmt.Errorf("clone depth must be non-negative")
+	}
+	gitBlobs, err := ParseGitBlobMode(string(cfg.GitBlobs))
+	if err != nil {
+		return err
+	}
+	cfg.GitBlobs = gitBlobs
+	if cfg.GitBlobs == GitBlobsHead && cfg.CloneDepth == 0 {
+		cfg.CloneDepth = 1
+	}
+	return nil
+}
+
 type RepoRuntimeState struct {
 	RepoID             RepoID
 	CurrentHEADOID     string
