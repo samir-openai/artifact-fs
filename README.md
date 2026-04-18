@@ -84,6 +84,13 @@ branch's HEAD, use:
 `--git-blobs none` is the default and keeps the clone blobless. `--git-blobs
 head` uses a normal no-checkout clone so HEAD Git blobs arrive in the initial
 pack; when no depth is supplied for this mode, ArtifactFS uses `--depth 1`.
+This is useful for repositories that use Git LFS because the HEAD LFS pointer
+files are ordinary Git blobs and are available immediately, while LFS media is
+not downloaded by ArtifactFS itself.
+
+`--depth` controls the initial clone. Later daemon refreshes run incremental
+fetches, so the local gitdir can accumulate commits and Git blobs for updates
+seen after the repo was added.
 
 ## Monitoring hydration and repo status
 
@@ -191,7 +198,7 @@ ArtifactFS has two distinct phases: a one-shot **setup** (`add-repo`) that prepa
 
 ### Data flow
 
-1. **Clone** -- By default, `add-repo` runs `git clone --filter=blob:none` (blobless), so only commits, trees, and refs are fetched. With `--git-blobs head`, ArtifactFS instead runs an unfiltered no-checkout clone, which lets the remote send the selected branch's HEAD Git blobs in the initial pack while still avoiding LFS media downloads. `--depth N` can make either clone mode shallow.
+1. **Clone** -- By default, `add-repo` runs `git clone --filter=blob:none` (blobless), so only commits, trees, and refs are fetched. With `--git-blobs head`, ArtifactFS instead runs an unfiltered no-checkout clone, which lets the remote send the selected branch's HEAD Git blobs in the initial pack while still avoiding LFS media downloads. `--depth N` can make the initial clone shallow; later daemon fetches are incremental and may accumulate commits and Git blobs for newly fetched updates.
 
 2. **Index** -- `git ls-tree -r -t -z HEAD` enumerates every path in the tree. Sizes are resolved locally via `git cat-file --batch-check` with `GIT_NO_LAZY_FETCH=1` to avoid network round-trips. The result is bulk-inserted into a SQLite `base_nodes` table as a new generation.
 

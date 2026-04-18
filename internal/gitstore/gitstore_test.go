@@ -258,6 +258,43 @@ func TestCloneBloblessHeadBlobsDefaultsToDepthOne(t *testing.T) {
 	assertNoPartialCloneFilter(t, cfg.GitDir)
 }
 
+func TestFetchAfterHeadBlobCloneAccumulatesNewGitBlobs(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	src, _, _ := makePartialCloneSource(t, tmp)
+
+	cfg := model.RepoConfig{
+		ID:         "x",
+		Name:       "x",
+		RemoteURL:  "file://" + src,
+		Branch:     "main",
+		CloneDepth: 1,
+		GitBlobs:   model.GitBlobsHead,
+		GitDir:     filepath.Join(tmp, "state", "git-head-fetch"),
+	}
+	store := New(nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := store.CloneBlobless(ctx, cfg); err != nil {
+		t.Fatalf("CloneBlobless: %v", err)
+	}
+
+	pointer := "version https://git-lfs.github.com/spec/v1\n" +
+		"oid sha256:0000000000000000000000000000000000000000000000000000000000000001\n" +
+		"size 12\n"
+	newOID := commitFile(t, src, "asset.bin", []byte(pointer), "lfs pointer")
+	if err := store.Fetch(ctx, cfg); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+
+	if got := strings.TrimSpace(runOutput(t, "git", "--git-dir", cfg.GitDir, "rev-list", "--count", "origin/main")); got != "2" {
+		t.Fatalf("origin/main rev-list count = %s, want 2", got)
+	}
+	if got := localBlobContent(t, cfg.GitDir, newOID); got != pointer {
+		t.Fatalf("fetched blob content = %q, want %q", got, pointer)
+	}
+}
+
 func TestCredentialEnvEscapesSingleQuotes(t *testing.T) {
 	t.Parallel()
 	// Password with a single quote should be escaped
@@ -365,10 +402,31 @@ func makePartialCloneSource(t *testing.T, tmp string) (src string, headOID strin
 	return src, headOID, oldOID
 }
 
+func commitFile(t *testing.T, repo string, path string, content []byte, message string) string {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(repo, path), content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(t, "git", "-C", repo, "add", path)
+	run(t, "git", "-C", repo, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-m", message)
+	return strings.TrimSpace(runOutput(t, "git", "-C", repo, "rev-parse", "HEAD:"+path))
+}
+
 func localObjectExists(gitDir string, oid string) bool {
 	cmd := exec.Command("git", "cat-file", "-e", oid)
 	cmd.Env = append(os.Environ(), "GIT_DIR="+gitDir, "GIT_NO_LAZY_FETCH=1")
 	return cmd.Run() == nil
+}
+
+func localBlobContent(t *testing.T, gitDir string, oid string) string {
+	t.Helper()
+	cmd := exec.Command("git", "cat-file", "-p", oid)
+	cmd.Env = append(os.Environ(), "GIT_DIR="+gitDir, "GIT_NO_LAZY_FETCH=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git cat-file -p %s failed: %v\n%s", oid, err, string(out))
+	}
+	return string(out)
 }
 
 func assertNoPartialCloneFilter(t *testing.T, gitDir string) {
