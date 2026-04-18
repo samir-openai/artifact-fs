@@ -68,6 +68,22 @@ git -C /tmp/workers-sdk log --oneline -5
 kill $DAEMON_PID
 ```
 
+To shallow-clone one branch and materialize only the blobs reachable from that
+branch's HEAD, use:
+
+```bash
+./artifact-fs add-repo \
+  --name threadbare \
+  --remote https://github.com/example/threadbare.git \
+  --branch main \
+  --depth 1 \
+  --git-blobs head \
+  --mount-root /tmp
+```
+
+`--git-blobs none` is the default and keeps the clone blobless. `--depth 0` is
+the default and keeps full branch history.
+
 ## Monitoring hydration and repo status
 
 Check the state of a mounted repo with `status`:
@@ -174,7 +190,7 @@ ArtifactFS has two distinct phases: a one-shot **setup** (`add-repo`) that perfo
 
 ### Data flow
 
-1. **Clone** -- `add-repo` runs `git clone --filter=blob:none` (blobless). Only commits, trees, and refs are fetched. No file content is downloaded.
+1. **Clone** -- `add-repo` runs `git clone --filter=blob:none` (blobless). Only commits, trees, and refs are fetched. No file content is downloaded unless `--git-blobs head` is set, in which case ArtifactFS streams the HEAD blobs into the local git object database after clone. `--depth N` can make this clone shallow.
 
 2. **Index** -- `git ls-tree -r -t -z HEAD` enumerates every path in the tree. Sizes are resolved locally via `git cat-file --batch-check` with `GIT_NO_LAZY_FETCH=1` to avoid network round-trips. The result is bulk-inserted into a SQLite `base_nodes` table as a new generation.
 

@@ -169,6 +169,60 @@ func TestReadTreeHEAD(t *testing.T) {
 	}
 }
 
+func TestCloneBloblessLeavesHeadBlobsMissingByDefault(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	src, headOID, _ := makePartialCloneSource(t, tmp)
+
+	cfg := model.RepoConfig{
+		ID:        "x",
+		Name:      "x",
+		RemoteURL: "file://" + src,
+		Branch:    "main",
+		GitDir:    filepath.Join(tmp, "state", "git-default"),
+	}
+	store := New(nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := store.CloneBlobless(ctx, cfg); err != nil {
+		t.Fatalf("CloneBlobless: %v", err)
+	}
+	if localObjectExists(cfg.GitDir, headOID) {
+		t.Fatalf("expected default blobless clone to leave HEAD blob %s missing locally", headOID)
+	}
+}
+
+func TestCloneBloblessDepthAndHeadBlobs(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	src, headOID, oldOID := makePartialCloneSource(t, tmp)
+
+	cfg := model.RepoConfig{
+		ID:         "x",
+		Name:       "x",
+		RemoteURL:  "file://" + src,
+		Branch:     "main",
+		CloneDepth: 1,
+		GitBlobs:   model.GitBlobsHead,
+		GitDir:     filepath.Join(tmp, "state", "git-head"),
+	}
+	store := New(nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := store.CloneBlobless(ctx, cfg); err != nil {
+		t.Fatalf("CloneBlobless: %v", err)
+	}
+	if got := strings.TrimSpace(runOutput(t, "git", "--git-dir", cfg.GitDir, "rev-list", "--count", "HEAD")); got != "1" {
+		t.Fatalf("rev-list count = %s, want 1", got)
+	}
+	if !localObjectExists(cfg.GitDir, headOID) {
+		t.Fatalf("expected HEAD blob %s to be present locally", headOID)
+	}
+	if localObjectExists(cfg.GitDir, oldOID) {
+		t.Fatalf("expected non-HEAD blob %s to stay missing locally", oldOID)
+	}
+}
+
 func TestCredentialEnvEscapesSingleQuotes(t *testing.T) {
 	t.Parallel()
 	// Password with a single quote should be escaped
@@ -245,4 +299,39 @@ func run(t *testing.T, name string, args ...string) {
 	if err != nil {
 		t.Fatalf("%s %v failed: %v\n%s", name, args, err, string(out))
 	}
+}
+
+func runOutput(t *testing.T, name string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command(name, args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s %v failed: %v\n%s", name, args, err, string(out))
+	}
+	return string(out)
+}
+
+func makePartialCloneSource(t *testing.T, tmp string) (src string, headOID string, oldOID string) {
+	t.Helper()
+	src = filepath.Join(tmp, "src")
+	run(t, "git", "init", "-b", "main", src)
+	run(t, "git", "-C", src, "config", "uploadpack.allowFilter", "true")
+	os.WriteFile(filepath.Join(src, "old.txt"), []byte("old blob"), 0o644)
+	run(t, "git", "-C", src, "add", "old.txt")
+	run(t, "git", "-C", src, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-m", "old")
+	oldOID = strings.TrimSpace(runOutput(t, "git", "-C", src, "rev-parse", "HEAD:old.txt"))
+	if err := os.Remove(filepath.Join(src, "old.txt")); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(src, "head.txt"), []byte("head blob"), 0o644)
+	run(t, "git", "-C", src, "add", "-A")
+	run(t, "git", "-C", src, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-m", "head")
+	headOID = strings.TrimSpace(runOutput(t, "git", "-C", src, "rev-parse", "HEAD:head.txt"))
+	return src, headOID, oldOID
+}
+
+func localObjectExists(gitDir string, oid string) bool {
+	cmd := exec.Command("git", "cat-file", "-e", oid)
+	cmd.Env = append(os.Environ(), "GIT_DIR="+gitDir, "GIT_NO_LAZY_FETCH=1")
+	return cmd.Run() == nil
 }

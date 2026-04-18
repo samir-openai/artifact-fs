@@ -203,6 +203,14 @@ func (s *Service) AddRepo(ctx context.Context, cfg model.RepoConfig) error {
 	if cfg.ID == "" {
 		cfg.ID = model.RepoID(cfg.Name)
 	}
+	if cfg.CloneDepth < 0 {
+		return fmt.Errorf("clone depth must be non-negative")
+	}
+	gitBlobs, err := model.ParseGitBlobMode(string(cfg.GitBlobs))
+	if err != nil {
+		return err
+	}
+	cfg.GitBlobs = gitBlobs
 	cfg.RemoteURLRedacted = auth.RedactRemoteURL(cfg.RemoteURL)
 	if cfg.RefreshInterval <= 0 {
 		cfg.RefreshInterval = 30 * time.Second

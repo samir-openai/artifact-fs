@@ -18,6 +18,8 @@ type RepoConfig struct {
 	RemoteURL         string
 	RemoteURLRedacted string
 	Branch            string
+	CloneDepth        int
+	GitBlobs          GitBlobMode
 	RefreshInterval   time.Duration
 	GitDir            string
 	OverlayDir        string
@@ -25,6 +27,24 @@ type RepoConfig struct {
 	MetaDBPath        string
 	OverlayDBPath     string
 	Enabled           bool
+}
+
+type GitBlobMode string
+
+const (
+	GitBlobsNone GitBlobMode = "none"
+	GitBlobsHead GitBlobMode = "head"
+)
+
+func ParseGitBlobMode(v string) (GitBlobMode, error) {
+	switch GitBlobMode(strings.TrimSpace(v)) {
+	case "", GitBlobsNone:
+		return GitBlobsNone, nil
+	case GitBlobsHead:
+		return GitBlobsHead, nil
+	default:
+		return "", fmt.Errorf("invalid git blob mode %q: must be one of none, head", v)
+	}
 }
 
 type RepoRuntimeState struct {
